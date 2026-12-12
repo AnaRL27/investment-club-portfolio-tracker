@@ -1,4 +1,4 @@
-# # Investment Club Portfolio Tracker
+#  Investment Club Portfolio Tracker
 
 ## The Plan
 

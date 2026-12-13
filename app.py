@@ -15,7 +15,7 @@ def _():
     from dotenv import load_dotenv
 
     # On my computer the key comes from .env; on Render it comes from the service's settings.
-    load_dotenv()
+    _found_env_file = load_dotenv()
     return alt, duckdb, mo, os, requests
 
 
@@ -69,7 +69,8 @@ def _(ask, mo):
 
 @app.cell
 def _(ask):
-    HOLDINGS_SQL = """
+    # The join, written once and used by both queries below.
+    PER_ASSET_SQL = """
         WITH latest AS (
             -- the most recent day each asset has a real closing price
             SELECT asset_id, max(price_date) AS price_date
@@ -95,6 +96,10 @@ def _(ask):
             GROUP BY a.name, a.type, cp.close_price, cp.price_date
             HAVING sum(CASE WHEN t.side = 'buy' THEN t.quantity ELSE -t.quantity END) > 0
         )
+    """
+
+    # One row per asset, rounded for display.
+    HOLDINGS_SQL = PER_ASSET_SQL + """
         SELECT
             asset,
             type,
@@ -110,23 +115,36 @@ def _(ask):
         ORDER BY market_value DESC
     """
 
+    # The portfolio's totals, summed before rounding (summing the rounded rows can be off by a cent).
+    TOTALS_SQL = PER_ASSET_SQL + """
+        SELECT
+            round(sum(units_held * latest_price), 2) AS total_value,
+            round(sum(units_held * avg_cost), 2) AS total_cost
+        FROM per_asset
+    """
+
     def get_holdings(portfolio_id):
         """What one portfolio holds now, valued at each asset's latest real closing price."""
         return ask(HOLDINGS_SQL, [portfolio_id])
 
-    return (get_holdings,)
+    def get_totals(portfolio_id):
+        """The portfolio's value today and what it cost, as one row."""
+        return ask(TOTALS_SQL, [portfolio_id]).row(0, named=True)
+
+    return get_holdings, get_totals
 
 
 @app.cell
-def _(get_holdings, portfolio_picker):
+def _(get_holdings, get_totals, portfolio_picker):
     holdings = get_holdings(portfolio_picker.value)
-    return (holdings,)
+    totals = get_totals(portfolio_picker.value)
+    return holdings, totals
 
 
 @app.cell
-def _(holdings, mo):
-    total_value = round(holdings["market_value"].sum(), 2)
-    total_cost = round(holdings["cost"].sum(), 2)
+def _(holdings, mo, totals):
+    total_value = totals["total_value"]
+    total_cost = totals["total_cost"]
     total_gain = round(total_value - total_cost, 2)
 
     mo.hstack(
@@ -198,7 +216,8 @@ def _(mo):
 def _(os, requests):
     def explain_portfolio(question, holdings_text, totals_text):
         """Sends the user's question and the SQL results to a model on OpenRouter, returns its answer."""
-        api_key = os.environ.get("OPENROUTER_API_KEY")
+        # .strip() removes spaces or a line break pasted by accident around the key.
+        api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
         if not api_key:
             return "The AI step is off: OPENROUTER_API_KEY is not set."
 
@@ -217,17 +236,23 @@ def _(os, requests):
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
-                "model": "openai/gpt-4o-mini",
+                # The model the class key is for (from the course's LLM notebook).
+                "model": "deepseek/deepseek-v4.1-flash-1017",
                 "messages": [
                     {"role": "system", "content": instructions},
                     {"role": "user", "content": user_message},
                 ],
                 "temperature": 0,
+                # Explaining a small table needs no "thinking", which would cost extra tokens.
+                "reasoning": {"enabled": False},
+                "max_tokens": 400,
             },
             timeout=60,
         )
+        if response.status_code == 401:
+            return "The AI step failed: OpenRouter did not accept the API key (error 401)."
         if response.status_code != 200:
-            return f"The AI step failed (error {response.status_code}). Try again in a minute."
+            return f"The AI step failed (error {response.status_code}: {response.text[:200]}). Try again in a minute."
         return response.json()["choices"][0]["message"]["content"]
 
     return (explain_portfolio,)

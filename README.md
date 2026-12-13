@@ -12,6 +12,13 @@
 
 **AI step.** A model will explain the SQL results in plain language to help club members understand their portfolio. It will not calculate the numbers or recommend trades.
 
+## Where the data comes from
+
+- `closing_prices` (real): daily closing prices of AAPL, MSFT, AMZN, GOOGL, TSLA, JPM, XOM, SPY, QQQ, BTC-USD and ETH-USD from 2025-11-08 on, downloaded on 2026-12-13 by `db/get_prices.py` from Yahoo Finance's chart endpoint, `https://query1.finance.yahoo.com/v8/finance/chart/<symbol>` (the same prices as [finance.yahoo.com](https://finance.yahoo.com/quote/AAPL/history/)).
+- `members`, `portfolios`, `assets`, `asset_tickers` and `trades` (made up): written by `db/make_data.py`. The trades are placed on real trading days, at prices within 1% of the real close. Northstar Media is a made-up company, so it has no prices and no trades.
+
+To refresh the prices: `uv run python db/get_prices.py`, then `uv run python db/make_data.py`, then `uv run python db/build.py`.
+
 ## How to use it
 
 1. Open this folder in a terminal.

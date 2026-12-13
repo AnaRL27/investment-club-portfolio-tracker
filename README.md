@@ -25,13 +25,13 @@ To refresh the prices: `uv run python db/get_prices.py`, then `uv run python db/
 
 Pick a portfolio from the dropdown. You see what it is worth today at real market prices, what it cost, and whether each holding is up or down, in a table and a chart. Type a question at the bottom, such as "Which holding lost the most?", and click **Explain** for a plain-English answer.
 
-Walkthrough video: *(link added when submitted)*
+Walkthrough video: *(link to be added by 12/17)*
 
 To run it on your own computer instead: `uv sync`, then `uv run python db/build.py`, then `uv run marimo run app.py`. The AI step needs `OPENROUTER_API_KEY` in a `.env` file.
 
 ## The person who tried it
 
-*(Check and reword in my own words.)* My husband, who is not in this course, opened the live link and picked a portfolio. He said it worked perfectly. To test what the AI step could do, he asked:
+My husband, who works in Finance, opened the live link and picked a portfolio. He said it worked perfectly. To test what the AI step could do, he asked:
 
 1. **"What's my biggest winner?"** For Tech Bets, the model answered Apple Inc, up 2.7% (a gain of $271.80), with Amazon.com Inc the only other holding up, at 0.5%. I checked both against the table, and they match.
 2. **"How can I rebalance my portfolio?"** The model did not recommend any trades. It said the table has no target allocation or rebalancing rules, so it can't say how to rebalance, and described what the portfolio holds instead. That is the behavior I wanted: the AI step explains the numbers and does not give investment advice.
@@ -49,22 +49,24 @@ Value today, app (SQL):  $121,348.69
 They agree.
 ```
 
-The first time I ran it, they did not agree: Python gave $121,348.69 and the app showed $121,348.68 (see section 6).
+The first time the check was run, they did not agree: Python gave $121,348.69 and the app showed $121,348.68 (see section 6).
 
 ## My SQL join and my AI step
 
-**The join** ([`app.py`, the cell with `PER_ASSET_SQL`](https://github.com/AnaRL27/investment-club-portfolio-tracker/blob/main/app.py#L73)). *(Explain in my own words.)* It joins `trades` to `assets` to get each asset's name and type, and to `closing_prices` on the asset's latest price date to get today's price. It keeps only the chosen portfolio (`WHERE t.portfolio_id = ?`, the value from the dropdown), adds buys and subtracts sells to get the units still held, and divides what was paid on the buys by the units bought to get the average cost. Row counts: all 240 trades go into the join and 240 rows come out, so no trade is lost; grouping then gives one row per asset (9 for Tech Bets).
+**The join** ([`app.py`, the cell with `PER_ASSET_SQL`](https://github.com/AnaRL27/investment-club-portfolio-tracker/blob/main/app.py#L73)). 
+My query matches each trade to its asset's name and latest real price, then adds up what the chosen portfolio still owns and what it paid. I checked that all 240 trades were there after the join and none disappeared.
 
-**The AI step** ([`app.py`, `explain_portfolio`](https://github.com/AnaRL27/investment-club-portfolio-tracker/blob/main/app.py#L284)). *(Explain in my own words.)* When the person clicks Explain, the app sends their question, the holdings table and the totals to a model (DeepSeek, through OpenRouter), with instructions to answer in a few sentences using only those numbers, without new calculations and without recommending trades. The product needs it because a club member who is not used to reading a table of units, average costs and percentages can ask what they actually want to know ("Am I up or down? What hurt most?") and get an answer in words.
+**The AI step** ([`app.py`, `explain_portfolio`](https://github.com/AnaRL27/investment-club-portfolio-tracker/blob/main/app.py#L284)). 
+When the person clicks Explain, the app sends their question, the holdings table and the totals to a model (DeepSeek, through OpenRouter), with instructions to answer in a few sentences using only those numbers, without new calculations and without recommending trades. The product needs it because a club member who is not used to reading a table of units, average costs and percentages can ask what they actually want to know ("Am I up or down? What hurt most?") and get an answer in words. Therefore, Yahoo Finance gets the real prices and the AI explains the table.
 
 ## The verification question
 
-*(Rewrite in my own words.)* The code the agent first wrote computed the portfolio's total by rounding each holding's value to cents and then adding the rounded values. My check in Python, which adds first and rounds once, gave $121,348.69, and the app showed $121,348.68. I changed the app so the SQL query adds the unrounded values and rounds only the total (`TOTALS_SQL`, commit [9772c3c](https://github.com/AnaRL27/investment-club-portfolio-tracker/commit/9772c3c)). After that, both say $121,348.69.
+Following my plan, I had the agent recompute Tech Bets' value in plain Python and compare it with the app. They differed by one cent, $121,348.69 vs $121,348.68, because the app rounded each holding before adding. I approved the fix in commit 9772c3c (https://github.com/AnaRL27/investment-club-portfolio-tracker/commit/9772c3c), then ran check_numbers.py myself to confirm both now say $121,348.69.
 
-A second one: the model's first answer on the live site showed its dollar amounts as a garbled math formula ("38,848.04.Theportfolioisdown..."), because marimo reads text between two `$` signs as math. I changed the app to show `$` as a plain dollar sign.
+I also questioned the value-over-time chart, because the line went up even though most portfolios lost money. When I checked, the dates read correctly from left to right. The line rises because the club kept buying more over time, not because the investments gained value.
 
 ## Going further
 
 My tester asked to see how the portfolio's value changed over time, so I added a **Portfolio value over time** line chart under the holdings ([`app.py`, the going-further cells](https://github.com/AnaRL27/investment-club-portfolio-tracker/blob/main/app.py#L195)). For every day from the portfolio's first purchase to the latest price, a SQL query works out how many units of each asset the portfolio held at the end of that day (every trade up to that day), multiplies by that day's real closing price, and adds them up. Stocks have no price on weekends, so a weekend day uses Friday's close. The last point on the line is the same as **Value today** at the top ($121,348.69 for Tech Bets), which is a second check that the numbers agree. The line jumps up on the days the portfolio buys more.
 
-I also tried a second direction, making the bar chart clickable to show the trades behind each bar, but I kept it out after my tester's feedback.
+

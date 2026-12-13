@@ -190,6 +190,73 @@ def _(alt, holdings, mo):
     return
 
 
+@app.cell
+def _(ask):
+    # Going further (my tester's idea): the portfolio's value on every day since its first purchase.
+    VALUE_OVER_TIME_SQL = """
+        WITH days AS (
+            -- every day with a real price, from the portfolio's first trade on
+            SELECT DISTINCT price_date AS day
+            FROM closing_prices
+            WHERE price_date >= (SELECT min(trade_date) FROM trades WHERE portfolio_id = ?)
+        ),
+        held AS (
+            -- units of each asset held at the end of each day: every trade up to that day
+            SELECT d.day, t.asset_id,
+                sum(CASE WHEN t.side = 'buy' THEN t.quantity ELSE -t.quantity END) AS units
+            FROM days d
+            JOIN trades t ON t.trade_date <= d.day
+            WHERE t.portfolio_id = ?
+            GROUP BY d.day, t.asset_id
+        )
+        SELECT h.day, round(sum(h.units * cp.close_price), 2) AS portfolio_value
+        FROM held h
+        -- the asset's most recent closing price on or before that day
+        -- (stocks have no price on weekends, so Saturday uses Friday's close)
+        JOIN closing_prices cp
+            ON cp.asset_id = h.asset_id
+            AND cp.price_date = (
+                SELECT max(price_date) FROM closing_prices
+                WHERE asset_id = h.asset_id AND price_date <= h.day
+            )
+        WHERE h.units > 0
+        GROUP BY h.day
+        ORDER BY h.day
+    """
+
+    def get_value_over_time(portfolio_id):
+        """The portfolio's value on each day, from its first purchase to the latest price."""
+        return ask(VALUE_OVER_TIME_SQL, [portfolio_id, portfolio_id])
+
+    return (get_value_over_time,)
+
+
+@app.cell
+def _(alt, get_value_over_time, mo, portfolio_picker):
+    value_over_time = get_value_over_time(portfolio_picker.value)
+
+    _chart = (
+        alt.Chart(value_over_time)
+        .mark_line()
+        .encode(
+            x=alt.X("day:T", title=None),
+            y=alt.Y("portfolio_value:Q", title="Portfolio value ($)"),
+            tooltip=["day", "portfolio_value"],
+        )
+        .properties(title="Portfolio value over time", height=240)
+    )
+    mo.vstack(
+        [
+            _chart,
+            mo.md(
+                "Each day: the units held at the end of that day × that day's real closing price. "
+                "The line jumps up on a day the portfolio buys more."
+            ),
+        ]
+    )
+    return (value_over_time,)
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
@@ -284,7 +351,8 @@ def _(
 
     with mo.status.spinner("Asking the model..."):
         _answer = explain_portfolio(question_box.value, _holdings_text, _totals_text)
-    mo.callout(mo.md(_answer), kind="info")
+    # mo.md reads "$...$" as a math formula, which garbles dollar amounts; "\\$" shows a plain $.
+    mo.callout(mo.md(_answer.replace("$", "\\$")), kind="info")
     return
 
 

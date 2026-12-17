@@ -51,3 +51,31 @@ if abs(python_value - sql_value) < 0.01:
     print("They agree.")
 else:
     print("They DO NOT agree.")
+
+# 5. A second number: how today's holdings did over the last 6 months (the past-performance table).
+# Value today's units at each asset's last closing price on or before the start date.
+start_date = app_names["past_performance"][2]["since"].isoformat()  # the "last 6 months" row
+price_then = {}
+date_then = {}
+with open("db/data/closing_prices.csv", newline="") as f:
+    for row in csv.DictReader(f):
+        asset_id = int(row["asset_id"])
+        if row["price_date"] <= start_date:
+            if asset_id not in date_then or row["price_date"] > date_then[asset_id]:
+                date_then[asset_id] = row["price_date"]
+                price_then[asset_id] = float(row["close_price"])
+
+python_value_then = 0
+for asset_id in units_held:
+    if units_held[asset_id] > 0:
+        python_value_then = python_value_then + units_held[asset_id] * price_then[asset_id]
+python_value_then = round(python_value_then, 2)
+app_value_then = app_names["past_performance"][2]["holdings_value_then"]
+
+print()
+print(f"Today's holdings on {start_date}, Python loop: ${python_value_then:,.2f}")
+print(f"Today's holdings on {start_date}, app (SQL):  ${app_value_then:,.2f}")
+if abs(python_value_then - app_value_then) < 0.01:
+    print("They agree.")
+else:
+    print("They DO NOT agree.")

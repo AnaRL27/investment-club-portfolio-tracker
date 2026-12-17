@@ -257,6 +257,96 @@ def _(alt, get_value_over_time, mo, portfolio_picker):
     return (value_over_time,)
 
 
+@app.cell
+def _(ask):
+    # Added after class feedback: a classmate asked "how is the past performance of the portfolio
+    # in the past 6 months?" and the AI could not answer, because it only saw today's numbers.
+    PAST_PERFORMANCE_SQL = """
+        WITH as_of AS (
+            -- the day that is ? months before the latest price
+            SELECT CAST(max(price_date) - to_months(?) AS DATE) AS day
+            FROM closing_prices
+        ),
+        held AS (
+            -- what the portfolio holds today (same rule as the holdings table)
+            SELECT asset_id,
+                sum(CASE WHEN side = 'buy' THEN quantity ELSE -quantity END) AS units
+            FROM trades
+            WHERE portfolio_id = ?
+            GROUP BY asset_id
+            HAVING sum(CASE WHEN side = 'buy' THEN quantity ELSE -quantity END) > 0
+        ),
+        back_then AS (
+            -- each asset's last price on or before that day
+            SELECT cp.asset_id, max(cp.price_date) AS price_date
+            FROM closing_prices cp
+            JOIN as_of ON cp.price_date <= as_of.day
+            GROUP BY cp.asset_id
+        ),
+        latest AS (
+            SELECT asset_id, max(price_date) AS price_date
+            FROM closing_prices
+            GROUP BY asset_id
+        )
+        SELECT
+            (SELECT day FROM as_of) AS since,
+            round(sum(h.units * p_then.close_price), 2) AS value_then,
+            round(sum(h.units * p_now.close_price), 2) AS value_now
+        FROM held h
+        JOIN back_then b ON b.asset_id = h.asset_id
+        JOIN closing_prices p_then ON p_then.asset_id = b.asset_id AND p_then.price_date = b.price_date
+        JOIN latest l ON l.asset_id = h.asset_id
+        JOIN closing_prices p_now ON p_now.asset_id = l.asset_id AND p_now.price_date = l.price_date
+    """
+
+    def get_past_performance(portfolio_id, months):
+        """Today's holdings valued at prices from `months` ago and at today's prices."""
+        return ask(PAST_PERFORMANCE_SQL, [months, portfolio_id]).row(0, named=True)
+
+    return (get_past_performance,)
+
+
+@app.cell
+def _(get_past_performance, mo, portfolio_picker, value_over_time):
+    past_performance = []
+    for _months in [1, 3, 6]:
+        _result = get_past_performance(portfolio_picker.value, _months)
+        _change = round(_result["value_now"] - _result["value_then"], 2)
+        _change_pct = round(100 * _change / _result["value_then"], 1)
+
+        # The portfolio's real value on that day, from the value-over-time query.
+        # If the portfolio had not made its first trade yet, there is no row on or before that day.
+        _actual_then = "not started yet"
+        for _row in value_over_time.iter_rows(named=True):
+            if _row["day"] <= _result["since"]:
+                _actual_then = f"${_row['portfolio_value']:,.2f}"
+
+        past_performance.append(
+            {
+                "period": f"last {_months} month" + ("" if _months == 1 else "s"),
+                "since": _result["since"],
+                "holdings_value_then": _result["value_then"],
+                "holdings_value_now": _result["value_now"],
+                "change": _change,
+                "change_pct": _change_pct,
+                "portfolio_value_then": _actual_then,
+            }
+        )
+
+    mo.vstack(
+        [
+            mo.md("### Past performance of today's holdings"),
+            mo.ui.table(past_performance, selection=None),
+            mo.md(
+                "How today's holdings would have done if the portfolio had held them for the whole period: "
+                "their value at the real closing prices on the start date, against their value today. "
+                "*portfolio_value_then* is what the portfolio was actually worth that day, before any later buys or sells."
+            ),
+        ]
+    )
+    return (past_performance,)
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
@@ -281,7 +371,7 @@ def _(mo):
 
 @app.cell
 def _(os, requests):
-    def explain_portfolio(question, holdings_text, totals_text):
+    def explain_portfolio(question, holdings_text, totals_text, performance_text):
         """Sends the user's question and the SQL results to a model on OpenRouter, returns its answer."""
         # .strip() removes spaces or a line break pasted by accident around the key.
         api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -291,12 +381,15 @@ def _(os, requests):
         instructions = (
             "You help members of a student investment club understand a practice portfolio. "
             "Answer the member's question in 3 to 5 plain-English sentences, using only the numbers "
-            "in the table and totals you are given. Do not do new calculations beyond reading them, "
+            "in the table, totals and past performance you are given. For a question about a time period, "
+            "use the past-performance line for the closest period and say which period it covers. "
+            "Do not do new calculations beyond reading them, "
             "do not make up numbers, and do not recommend buying or selling anything. "
             "If the table cannot answer the question, say so."
         )
         user_message = (
-            f"Holdings table:\n{holdings_text}\n\nTotals:\n{totals_text}\n\nQuestion: {question}"
+            f"Holdings table:\n{holdings_text}\n\nTotals:\n{totals_text}\n\n"
+            f"Past performance of today's holdings:\n{performance_text}\n\nQuestion: {question}"
         )
 
         response = requests.post(
@@ -331,6 +424,7 @@ def _(
     explain_portfolio,
     holdings,
     mo,
+    past_performance,
     question_box,
     total_cost,
     total_gain,
@@ -349,8 +443,17 @@ def _(
     _holdings_text = "\n".join(_lines)
     _totals_text = f"value today ${total_value}, cost ${total_cost}, gain or loss ${total_gain}"
 
+    _performance_lines = []
+    for _row in past_performance:
+        _performance_lines.append(
+            f"{_row['period']} (since {_row['since']}): today's holdings were worth ${_row['holdings_value_then']} "
+            f"then and ${_row['holdings_value_now']} now, a change of ${_row['change']} ({_row['change_pct']}%). "
+            f"The portfolio's actual value that day: {_row['portfolio_value_then']}."
+        )
+    _performance_text = "\n".join(_performance_lines)
+
     with mo.status.spinner("Asking the model..."):
-        _answer = explain_portfolio(question_box.value, _holdings_text, _totals_text)
+        _answer = explain_portfolio(question_box.value, _holdings_text, _totals_text, _performance_text)
     # mo.md reads "$...$" as a math formula, which garbles dollar amounts; "\\$" shows a plain $.
     mo.callout(mo.md(_answer.replace("$", "\\$")), kind="info")
     return
